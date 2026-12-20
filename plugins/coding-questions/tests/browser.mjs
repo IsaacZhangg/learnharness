@@ -39,7 +39,15 @@ const ui={mountBadge(container,props,{signal}){
 }};
 // Use the old host allowlist for compatibility controls; only the acceptance
 // fixture below uses the new formatter. Both exercise the built plugin.
-const cleanup = activate({ui,
+// Backend approval spy: approved by default so layout checks see a ready editor.
+window.autoApprove=true;window.approvedTests=new Set();window.calls=[];window.failApproval=false;
+const call=(operation,input)=>{
+ window.calls.push(operation);const key=JSON.stringify(input?.tests);
+ if(operation==='tests-approved')return Promise.resolve(window.autoApprove||window.approvedTests.has(key));
+ if(operation==='approve-tests'){if(window.failApproval)return Promise.reject(new Error('Fixture approval failure'));window.approvedTests.add(key);return Promise.resolve(true)}
+ return Promise.reject(new Error('Unknown operation '+operation));
+};
+const cleanup = activate({ui,call,
  registerQuestionRenderer(value){
   formatGradingBadge=value.formatGradingBadge?.bind(value);
   renderer={id:value.id,supportedContractVersions:value.supportedContractVersions,mountAnswerEditor:value.mountAnswerEditor.bind(value),mountAnswered:value.mountAnswered?.bind(value),mountQuestion:value.mountQuestion?.bind(value)};
@@ -58,9 +66,9 @@ function mountFixtureHostBadge(header, format, outcome, signal){
  header.append(badge);signal.addEventListener('abort',()=>badge.remove(),{once:true});return true;
 }
 window.host={answer:{status:'empty'},active:true,publications:[],handle:null,controller:null,submits:0,reserved:[],records:[],
-mount({language='python',starterCode,modelSolution,answer={status:'empty'},practice=false}={}){
+mount({language='python',starterCode,modelSolution,answer={status:'empty'},practice=false,tests={program:'python3',args:['-'],code:'print(open("answer.txt").read())'}}={}){
  this.unmount();this.practice=practice;this.answer=answer;this.active=true;this.publications=[];this.controller=new AbortController();
- const payload={language,...(starterCode===undefined?{}:{starterCode})};
+ const payload={language,...(starterCode===undefined?{}:{starterCode}),tests};
  const input=practice?{statement:'Saved practice statement',mode:'composition',modelSolution,payload}:{question:'Test question',type:'predict',nodeId:'fixture',payload:{...payload,...(modelSolution===undefined?{}:{modelSolution})}};
  const props={input,chatId:'fixture',contractVersion:1,signal:this.controller.signal,active:true,
  ...(practice?{problemId:'practice-fixture',submission:answer}:{questionId:'question-'+Math.random(),variant:'teach',answer}),
@@ -628,6 +636,66 @@ try {
   });
   await new Promise(resolve=>setTimeout(resolve,450));
   assert.equal(await page.$eval('#editor',node=>node.textContent),'diagnostics-unmounted','Pending lint timers cannot resurrect an unmounted editor');
+  // Submit stays unready until the learner approves the exact test command,
+  // shown below the editor; the backend approval survives a remount.
+  const recipeTests={program:'python3',args:['-','two words'],code:'import sys\nprint("<b>check</b>")'};
+  const gated=await page.evaluate(async tests=>{
+    const h=window.host;window.autoApprove=false;window.approvedTests.clear();window.calls=[];
+    document.querySelector('#editor').textContent='';h.mount({language:'python',starterCode:'x = 1',tests});
+    const initial=structuredClone(h.answer);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const panel=document.querySelector('#editor .lh-coding-recipe'),editor=document.querySelector('#editor .lh-coding-question');
+    return {initial,state:h.answer,calls:window.calls,below:!!(editor.compareDocumentPosition(panel)&Node.DOCUMENT_POSITION_FOLLOWING),
+      command:panel.querySelector('.lh-coding-recipe__command').textContent,
+      code:[...panel.querySelectorAll('.cm-line')].map(node=>node.textContent).join('\n'),
+      note:panel.querySelector('.lh-coding-recipe__note').textContent,
+      button:panel.querySelector('.lh-coding-recipe__approve').textContent,
+      editable:panel.querySelectorAll('[contenteditable="true"]').length,markup:panel.querySelectorAll('b, script').length};
+  },recipeTests);
+  assert.deepEqual(gated.initial,{status:'unready',value:'x = 1'},'The first publication is unready before approval is known');
+  assert.deepEqual(gated.state,{status:'unready',value:'x = 1'});
+  assert.deepEqual(gated.calls,['tests-approved']);
+  assert.equal(gated.below,true,'The test command panel sits below the editor');
+  assert.equal(gated.command,'python3 - "two words"');
+  assert.equal(gated.code,recipeTests.code);
+  assert.equal(gated.note,'Runs on your computer with your permissions when you submit.');
+  assert.equal(gated.button,'Approve and enable Submit');
+  assert.equal(gated.editable,0,'The test code is read-only');
+  assert.equal(gated.markup,0,'Test code is text, never markup');
+  await page.screenshot({path:path.join(evidence,'test-command-approval.png')});
+  await fillCode('y = 2');
+  assert.deepEqual(await state(),{status:'unready',value:'y = 2'},'Editing never enables Submit before approval');
+  await page.evaluate(()=>{window.failApproval=true;document.querySelector('#editor .lh-coding-recipe__approve').click()});
+  await page.waitForFunction(()=>!document.querySelector('#editor .lh-coding-recipe__error').hidden);
+  assert.match(await page.$eval('#editor .lh-coding-recipe__error',node=>node.textContent),/Could not approve the test command: Fixture approval failure/);
+  assert.equal(await page.$eval('#editor .lh-coding-recipe__approve',node=>node.disabled),false);
+  assert.equal((await state()).status,'unready','A failed approval fails closed');
+  await page.evaluate(()=>{window.failApproval=false});
+  const submitsBefore=await page.evaluate(()=>window.host.submits);
+  await page.focus('#editor .lh-coding-recipe__approve');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>window.host.answer.status==='ready');
+  assert.equal(await page.evaluate(()=>window.host.submits),submitsBefore,'Enter on the approval button approves instead of submitting');
+  assert.deepEqual(await state(),{status:'ready',value:'y = 2'});
+  assert.equal(await page.$eval('#editor .lh-coding-recipe > .lh-coding-test-command > button',node=>node.textContent),'Test command approved');
+  assert.equal(await page.$$eval('#editor .lh-coding-recipe .cm-editor, #editor .lh-coding-recipe__approve',nodes=>nodes.length),0,'Approval collapses the panel');
+  await page.click('#editor .lh-coding-recipe > .lh-coding-test-command > button');
+  assert.equal(await page.$eval('#editor .lh-coding-recipe > .lh-coding-test-command > button',node=>node.textContent),'Hide test command');
+  assert.equal(await page.$eval('#editor .lh-coding-recipe .lh-coding-recipe__command',node=>node.textContent),'python3 - "two words"');
+  const remounted=await page.evaluate(async tests=>{
+    const h=window.host,wait=()=>new Promise(resolve=>setTimeout(resolve,0));
+    h.mount({language:'python',starterCode:'x = 1',tests});await wait();const same=structuredClone(h.answer);
+    h.mount({language:'python',starterCode:'x = 1',tests:{...tests,code:tests.code+'\n'}});await wait();const edited=structuredClone(h.answer);
+    h.mount({language:'python',starterCode:'x = 1',tests:{program:'/bin/BASH.exe',args:['-s'],code:'echo hi'}});await wait();
+    const shell={state:structuredClone(h.answer),alert:document.querySelector('#editor .lh-coding-recipe__error')?.textContent,approve:document.querySelectorAll('#editor .lh-coding-recipe__approve').length};
+    return {same,edited,shell};
+  },recipeTests);
+  assert.deepEqual(remounted.same,{status:'ready',value:'x = 1'},'An approved command stays approved after a remount');
+  assert.deepEqual(remounted.edited,{status:'unready',value:'x = 1'},'Any change to the command needs a new approval');
+  assert.deepEqual(remounted.shell.state,{status:'unready',value:'x = 1'});
+  assert.match(remounted.shell.alert,/cannot be submitted: .*shell or launcher \(bash\)/);
+  assert.equal(remounted.shell.approve,0,'A refused shell recipe cannot be approved');
+  await page.evaluate(()=>{window.autoApprove=true;window.host.unmount();document.querySelector('#editor').textContent=''});
   // Exercise the practice adapter with genuine public problem props (no question
   // identity/answer), retained edits, independent saved attempts and observations.
   const privateSolution='PRIVATE_COMMITTED_PRACTICE_SOLUTION';
@@ -657,6 +725,7 @@ try {
   assert.equal(await page.evaluate(()=>window.activeQuestionCount),0);
   assert.equal(await page.$$eval('#practice-history [contenteditable="true"]',nodes=>nodes.length),0,'Saved attempts are read-only');
   assert.equal(await page.$eval('#practice-0 [data-submission-footer] > .lh-coding-test-result button',node=>node.textContent),'Test output');
+  assert.equal(await page.$eval('#practice-0 [data-submission-footer] > .lh-coding-test-command > button',node=>node.getAttribute('aria-expanded')),'false','The command that ran stays auditable, collapsed');
   const practiceOrder=await page.$eval('#practice-0',root=>{
     const code=root.querySelector('.lh-coding-question'),thinking=root.querySelector('[data-submission-thinking]'),output=root.querySelector('.lh-coding-test-result');
     const before=(a,b)=>!!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);
@@ -681,6 +750,10 @@ try {
   assert.equal(await page.$eval('#practice-2 .practice-heading',node=>node.textContent),'Coding problemCould not run tests');
   await page.click('#practice-2 button');
   assert.match(await page.$eval('#practice-2 [data-submission-footer]',node=>node.textContent),/Fixture workspace failure/);
+  await page.click('#practice-1 .lh-coding-test-command > button');
+  assert.equal(await page.$eval('#practice-1 .lh-coding-test-command .lh-coding-recipe__command',node=>node.textContent),"python3 -");
+  assert.equal(await page.$$eval('#practice-1 .lh-coding-test-command .lh-coding-recipe__note',nodes=>nodes.length),0,'Saved transcripts omit the pre-submit note');
+  await page.click('#practice-1 .lh-coding-test-command > button');
   await page.evaluate(()=>window.host.addSubmitted('historical unprocessed code'));
   assert.equal(await page.$$eval('#practice-3 [data-fixture-badge], #practice-3 button',nodes=>nodes.length),0,'Historical observations are not fabricated');
   await page.evaluate(result=>window.host.addSubmitted('older-host code',{result},false,false),practicePassed);

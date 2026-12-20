@@ -107,6 +107,59 @@
   padding: 0.5rem 0;
   color: color-mix(in srgb, var(--foreground, #e6e6e6) 50%, transparent);
 }
+/* The learner reviews and approves the exact test command before Submit. */
+.lh-coding-recipe { margin-top: 0.5rem; font-size: 12.5px; line-height: 1.4; }
+.lh-coding-recipe--pending {
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border, #434343);
+  border-radius: 0.5rem;
+}
+.lh-coding-recipe__title {
+  color: var(--foreground, #e6e6e6);
+  font-size: 11px;
+  font-weight: 500;
+}
+.lh-coding-recipe__command {
+  margin: 0;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.375rem;
+  background: var(--muted, #262626);
+  color: var(--foreground, #e6e6e6);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, var(--font-ui, monospace));
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+.lh-coding-recipe__code .cm-scroller { min-height: 0; max-height: min(16em, 30vh); }
+.lh-coding-recipe__note,
+.lh-coding-recipe__status { margin: 0; color: var(--muted-foreground, #8d8d8d); }
+.lh-coding-recipe__error { margin: 0; color: var(--destructive, #e5484d); overflow-wrap: anywhere; }
+.lh-coding-recipe__approve {
+  display: inline-block;
+  margin: 0;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--border, #434343);
+  border-radius: 0.375rem;
+  background: var(--secondary, #262626);
+  color: var(--foreground, #e6e6e6);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  cursor: pointer;
+}
+.lh-coding-recipe__approve:hover:not(:disabled) { background: var(--accent, #333333); }
+.lh-coding-recipe__approve:disabled { opacity: 0.6; cursor: default; }
+.lh-coding-recipe__approve:focus-visible {
+  outline: 2px solid var(--ring, #8d8d8d);
+  outline-offset: 2px;
+}
+.lh-coding-recipe > .lh-coding-disclosure { margin-top: 0; }
+/* After the zero-margin text rules so spacing between blocks wins. */
+.lh-coding-recipe--pending > * + *,
+.lh-coding-recipe__body > * + *,
+.lh-coding-test-command .lh-coding-disclosure__body > * + * { margin-top: 0.5rem; }
 @media (prefers-reduced-motion: reduce) {
   .lh-coding-disclosure > button { transition: none; }
 }

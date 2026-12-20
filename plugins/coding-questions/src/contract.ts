@@ -10,11 +10,38 @@ export type CodingPayload = {
 };
 export type CodingQuestionPayload = CodingPayload & { modelSolution: string };
 
-const executionInstructions = "On submission the exact learner code is written to answer.txt in a fresh working directory, and tests.code is sent unchanged to the standard input of tests.program with tests.args. Choose arguments that read a program from stdin, such as python3 with ['-'], node with ['-'], or a shell with ['-s']; use the test code to load answer.txt, create any small driver files, compile if needed, and actually check the answer. Exit 0 only when the supplied tests pass; a nonzero exit means tests failed. Runtimes/compilers must already be installed; never install or download runtimes, compilers, or packages, or change machine configuration. Executables are resolved through the application's PATH or an explicit path. The run has a 30-second limit and captures at most 64 KiB each of stdout and stderr. Temporary files are removed afterward. Any language is permitted; highlighting depends on the bundled catalog. After submission, review the learner's exact code, separate thinking, and recorded test outcome. Tests passed/failed are observations, not proof of correctness.";
+const executionInstructions = "On submission the exact learner code is written to answer.txt in a fresh working directory, and tests.code is sent unchanged to the standard input of tests.program with tests.args. Choose a language runtime or compiler that reads a program from stdin, such as python3 with ['-'] or node with ['-']; shells and launchers (sh, bash, cmd, powershell, env, …) are refused. The learner reviews and approves the exact program, arguments and test code before anything runs; use the test code to load answer.txt, create any small driver files, compile if needed, and actually check the answer. Exit 0 only when the supplied tests pass; a nonzero exit means tests failed. Runtimes/compilers must already be installed; never install or download runtimes, compilers, or packages, or change machine configuration. Executables are resolved through the application's PATH or an explicit path. The run has a 30-second limit and captures at most 64 KiB each of stdout and stderr. Temporary files are removed afterward. Any language is permitted; highlighting depends on the bundled catalog. After submission, review the learner's exact code, separate thinking, and recorded test outcome. Tests passed/failed are observations, not proof of correctness.";
 
 export const instructions = "When a teaching prediction or understanding check calls for writing or editing code, you may use coding_question. Specify the language, optionally supply starter code, and always supply tests:{program,args,code} and modelSolution. Write modelSolution as Markdown with the model code in a fenced code block and an optional explanation; author it with the question, not after seeing the learner's answer. It is preserved with the question and revealed only in the answered transcript, not executed or automatically checked. " + executionInstructions;
 
 export const practiceInstructions = "When a practice problem calls for writing or editing code, use coding_problem. Supply the host's statement, mode, optional target, and committed modelSolution, plus payload:{language,starterCode?,tests:{program,args,code}}. Write modelSolution as Markdown with fenced solution code and an optional explanation; commit it when posing, not after seeing learner submissions. Never execute the model solution. " + executionInstructions + " A practice problem accepts repeated submissions. Test results are per-submission observations, not the final assessment and not an automatic conclusion. Review the code, separate thinking and test observations, and allow revisions. Only the existing conclude tool records your final assessment and closes the problem; the host then reveals the original committed modelSolution. Do not reveal it before conclusion.";
+
+/** Shells and launchers would make the recipe an arbitrary command line, and a
+ * launcher (env sh -s) would bypass a shell-only check. Language runtimes and
+ * compilers stay allowed: the learner approves the exact recipe before it runs. */
+const BLOCKED_PROGRAMS = new Set([
+  "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "ash", "cmd", "powershell", "pwsh",
+  "env", "busybox", "nohup", "setsid", "sudo", "doas", "xargs", "script", "timeout", "nice", "stdbuf", "wsl",
+]);
+
+/** The blocked basename, or undefined. Matches either path separator, any case and Windows executable suffixes. */
+export function blockedProgram(program: string): string | undefined {
+  const base = program.trim().split(/[\\/]/u).pop()!.toLowerCase().replace(/\.(exe|cmd|bat|com)$/u, "");
+  return BLOCKED_PROGRAMS.has(base) ? base : undefined;
+}
+
+function blockedProgramProblem(payload: unknown): undefined | string[] {
+  const tests = payload !== null && typeof payload === "object" ? (payload as { tests?: { program?: unknown } }).tests : undefined;
+  const name = typeof tests?.program === "string" ? blockedProgram(tests.program) : undefined;
+  return name === undefined ? undefined : [`tests.program must be a language runtime or compiler, not a shell or launcher (${name}).`];
+}
+
+/** Stable identity of one exact recipe; the backend recomputes it, never trusting a client hash. */
+export async function recipeHash(tests: CodingTests): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify([tests.program, tests.args, tests.code]));
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export const definition = {
   id: QUESTION_TYPE_ID,
@@ -42,7 +69,7 @@ export const definition = {
         type: "object",
         description: "Required test process recipe. Runs automatically after a valid submission, using installed user tools; nothing is installed or bundled.",
         properties: {
-          program: { type: "string", pattern: "\\S", description: "Installed executable name on the app's PATH or an explicit executable path. No implicit shell." },
+          program: { type: "string", pattern: "\\S", description: "Installed language runtime or compiler: an executable name on the app's PATH or an explicit executable path. Shells and launchers (sh, bash, cmd, powershell, env, …) are refused. The learner reviews and approves the exact recipe before it runs." },
           args: { type: "array", items: { type: "string" }, description: "Literal argument vector; include the program's stdin-reading option. No shell expansion is performed by the runner." },
           code: { type: "string", pattern: "\\S", description: "Complete test/driver code supplied to the program's stdin. Read the learner submission from answer.txt in the working directory. Exit 0 for tests passed; nonzero for tests failed. Handle any compilation in this code. No runtime/package installs or downloads." },
         },
@@ -54,6 +81,7 @@ export const definition = {
     additionalProperties: false,
   },
   answerSchema: { type: "string", pattern: "\\S" },
+  validateQuestion: ({ input }) => blockedProgramProblem(input.payload),
   teach: {
     toolName: "coding_question",
     description: "Ask the learner to write or edit code. Supply a language, optional starter code, required tests:{program,args,code}, and a required Markdown modelSolution containing fenced solution code and an optional explanation. On submission the tests run against answer.txt using installed user tools, then you receive the full code, separate thinking, and test outcome. Tests passed/failed do not mean correct/incorrect.",
@@ -79,6 +107,7 @@ export const problemDefinition = {
     additionalProperties: false,
   },
   submissionSchema: definition.answerSchema,
+  validateProblem: ({ input }) => blockedProgramProblem(input.payload),
 } satisfies PluginProblemTypeDefinition;
 
 /** Narrow the public plain-schema payload without relying on a TypeBox-only static brand. */
@@ -88,6 +117,8 @@ export function readTests(payload: unknown): CodingTests {
   if (tests === null || typeof tests !== "object" || Array.isArray(tests)) throw new Error("Coding question test recipe is unavailable.");
   const recipe = tests as Record<string, unknown>;
   if (typeof recipe.program !== "string" || !/\S/.test(recipe.program) || !Array.isArray(recipe.args) || !recipe.args.every(arg => typeof arg === "string") || typeof recipe.code !== "string" || !/\S/.test(recipe.code)) throw new Error("Coding question test recipe is invalid.");
+  const blocked = blockedProgram(recipe.program);
+  if (blocked !== undefined) throw new Error(`Coding question test recipe uses a shell or launcher (${blocked}), which is refused.`);
   return { program: recipe.program, args: recipe.args, code: recipe.code };
 }
 

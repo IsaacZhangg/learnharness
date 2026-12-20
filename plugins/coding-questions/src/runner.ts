@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { blockedProgram } from "./contract.ts";
 import type { CodingTestResult, CodingTests } from "./test-result.ts";
 
 const TIMEOUT_MS = 30_000;
@@ -41,6 +42,19 @@ function capture() {
   };
 }
 
+/** LearnHarness copies saved provider keys into its own environment, and the
+ * desktop shell passes app-only variables. A test process needs its toolchain
+ * (PATH, JAVA_HOME, GOPATH, …), never credentials or the app's runtime switches. */
+const CREDENTIAL_NAME = /(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH)/iu;
+export function testEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result = { ...env };
+  for (const name of Object.keys(result)) {
+    const upper = name.toUpperCase();
+    if (upper.startsWith("LH_") || upper.startsWith("ELECTRON_") || upper === "NODE_OPTIONS" || CREDENTIAL_NAME.test(name)) delete result[name];
+  }
+  return result;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -59,10 +73,13 @@ async function observeProcess(
     ...(message === undefined ? {} : { message }),
   });
 
+  const blocked = blockedProgram(tests.program);
+  if (blocked !== undefined) return result("error", null, `Refused to launch a shell or launcher (${blocked}).`);
   let child;
   try {
     child = spawn(tests.program, tests.args, {
       cwd,
+      env: testEnvironment(process.env),
       shell: false,
       windowsHide: true,
       // A separate POSIX process group lets us kill descendants even when the

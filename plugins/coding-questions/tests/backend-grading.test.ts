@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { PluginBackendContext, PluginQuestionGradingContext, PluginQuestionTypeDefinition, JsonValue } from "learnharness-plugin-api";
-import { activate } from "../src/backend.ts";
+import { activate, NOT_APPROVED } from "../src/backend.ts";
 import type { CodingQuestionPayload } from "../src/contract.ts";
-import { readTestResult } from "../src/test-result.ts";
+import { readTestResult, type CodingTests } from "../src/test-result.ts";
 
 type SavedPayload = Omit<CodingQuestionPayload, "modelSolution"> & { modelSolution?: string };
 
@@ -32,8 +32,10 @@ test("public registered grader executes the supplied recipe after submission, re
   t.after(() => rm(dataDirectory, { recursive: true, force: true }));
   let grade!: (context: PluginQuestionGradingContext<SavedPayload, string>) => JsonValue | Promise<JsonValue>;
   let disposed = 0;
+  const handlers = new Map<string, (input: unknown) => unknown>();
   const cleanup = activate({
     dataDirectory,
+    handle(name: string, handler: (input: unknown) => unknown) { handlers.set(name, handler); return () => { disposed++; }; },
     registerQuestionType(value: PluginQuestionTypeDefinition) { assert.equal(typeof value.gradeAnswer, "function"); grade = value.gradeAnswer!; return () => { disposed++; }; },
     registerProblemType() { return () => { disposed++; }; },
     registerInstructions() { return () => { disposed++; }; },
@@ -46,6 +48,15 @@ test("public registered grader executes the supplied recipe after submission, re
     input: freeze({ type: "predict", nodeId: "fixture-node", question: "Implement square", payload }),
     answer: "  function square(x) { return x * x; }  \n\n", signal: controller.signal,
   };
+  const approve = (tests: CodingTests) => handlers.get("approve-tests")!({ tests });
+  // Nothing runs, and no attempt directory is created, before the learner approves the exact recipe.
+  assert.equal(await handlers.get("tests-approved")!({ tests: payload.tests }), false);
+  await assert.rejects(Promise.resolve().then(() => grade(context)), { message: NOT_APPROVED });
+  await assert.rejects(readdir(path.join(dataDirectory, "test-runs")), { code: "ENOENT" });
+  await approve(payload.tests);
+  assert.equal(await handlers.get("tests-approved")!({ tests: payload.tests }), true);
+  // Approval covers one exact recipe: any edit to its code needs a new approval.
+  await assert.rejects(Promise.resolve().then(() => grade({ ...context, input: { ...context.input, payload: { ...payload, tests: { ...payload.tests, code: payload.tests.code + "\n" } } } })), { message: NOT_APPROVED });
   const passed = readTestResult(await grade(context));
   assert.equal(passed?.status, "passed");
   assert.equal(passed?.exitCode, 0);
@@ -62,7 +73,9 @@ test("public registered grader executes the supplied recipe after submission, re
   assert.equal(failed?.exitCode, 1);
   assert.match(failed!.stderr, /Expected square\(3\) to equal 9/);
 
-  const unavailable = readTestResult(await grade({ ...context, input: { ...context.input, payload: { ...payload, tests: { ...payload.tests, program: "coding-missing-program-backend-fixture" } } } }));
+  const missing = { ...payload.tests, program: "coding-missing-program-backend-fixture" };
+  await approve(missing);
+  const unavailable = readTestResult(await grade({ ...context, input: { ...context.input, payload: { ...payload, tests: missing } } }));
   assert.equal(unavailable?.status, "error");
   assert.equal(unavailable?.exitCode, null);
   assert.match(unavailable!.message!, /launch/i);
@@ -70,5 +83,5 @@ test("public registered grader executes the supplied recipe after submission, re
   controller.abort();
   await assert.rejects(Promise.resolve().then(() => grade(context)), { name: "AbortError" });
   cleanup();
-  assert.equal(disposed, 4);
+  assert.equal(disposed, 6);
 });

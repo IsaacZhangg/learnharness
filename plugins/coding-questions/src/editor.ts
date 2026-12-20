@@ -7,6 +7,7 @@ import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import type { PluginQuestionAnswerState, PluginQuestionEditorHandle, PluginQuestionEditorProps, PluginProblemEditorHandle, PluginProblemEditorProps } from "learnharness-plugin-api";
 import { isReady, normalizeLineEndings, type CodingPayload, type CodingQuestionPayload } from "./contract.ts";
 import { supportsSyntaxDiagnostics, syntaxDiagnosticsExtension } from "./diagnostics.ts";
+import { mountRecipeApproval, type BackendCall } from "./recipe-view.ts";
 
 export function findLanguage(name: string): LanguageDescription | null {
   return LanguageDescription.matchLanguageName(languages, name.trim(), false);
@@ -18,15 +19,17 @@ function codeFromAnswer(answer: PluginQuestionAnswerState): string {
   return normalizeLineEndings(answer.value);
 }
 
+type CodeViewOptions = { readonly label?: string; readonly ariaLabel?: string; readonly className?: string };
+
 /** Every editor is owned by one host mount; no global editor or plugin draft store. */
-function createCodeView(container: HTMLElement, language: string, code: string, active: boolean, onChange?: (code: string) => void) {
+export function createCodeView(container: HTMLElement, language: string, code: string, active: boolean, onChange?: (code: string) => void, options: CodeViewOptions = {}) {
   const document = container.ownerDocument;
   const frame = document.createElement("div");
-  frame.className = "lh-coding-question";
+  frame.className = options.className ? `lh-coding-question ${options.className}` : "lh-coding-question";
   const header = document.createElement("div");
   header.className = "lh-coding-question__header";
   const label = document.createElement("span");
-  label.textContent = language;
+  label.textContent = options.label ?? language;
   const status = document.createElement("span");
   status.setAttribute("role", "status");
   header.append(label, status);
@@ -50,7 +53,7 @@ function createCodeView(container: HTMLElement, language: string, code: string, 
         EditorState.tabSize.of(4),
         indentUnit.of("    "),
         syntaxHighlighting(oneDarkHighlightStyle),
-        EditorView.contentAttributes.of({ "aria-label": onChange ? "Code answer" : "Submitted code" }),
+        EditorView.contentAttributes.of({ "aria-label": options.ariaLabel ?? (onChange ? "Code answer" : "Submitted code") }),
         editable.of([EditorState.readOnly.of(!active), EditorView.editable.of(active)]),
         languageSupport.of([]),
         keymap.of([...standardKeymap, ...historyKeymap].filter(binding => ![binding.key, binding.mac, binding.win, binding.linux].some(key => key !== undefined && reservedKeys.has(key)))),
@@ -182,35 +185,50 @@ type CodeEditorProps = Pick<PluginQuestionEditorProps, "answer" | "active" | "si
   readonly input: { payload: Pick<CodingPayload, "language" | "starterCode"> };
 };
 
-function mountCodeEditor(container: HTMLElement, props: CodeEditorProps): PluginQuestionEditorHandle {
+function mountCodeEditor(container: HTMLElement, props: CodeEditorProps, call: BackendCall): PluginQuestionEditorHandle {
   let disposed = false;
   let active = props.active;
   let widthMeasurement: AbortController | undefined;
   const starter = normalizeLineEndings(props.input.payload.starterCode ?? "");
   const initialCode = props.answer.status === "empty" ? starter : codeFromAnswer(props.answer);
+  // Submit stays blocked until the learner approves this exact test command.
+  let approved = false;
+  let current = initialCode;
   const publish = (code: string) => {
-    if (!disposed && !props.signal.aborted) props.onChange({ status: isReady(code) ? "ready" : "unready", value: code });
+    current = code;
+    if (!disposed && !props.signal.aborted) props.onChange({ status: approved && isReady(code) ? "ready" : "unready", value: code });
   };
   const editor = createCodeView(container, props.input.payload.language, initialCode, active, code => {
     if (active) publish(code);
   });
+  let recipe: ReturnType<typeof mountRecipeApproval> | undefined;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     widthMeasurement?.abort();
     props.signal.removeEventListener("abort", dispose);
-    editor.dispose();
+    try { recipe?.dispose(); } finally { editor.dispose(); }
   };
   if (props.signal.aborted) dispose();
   else {
     props.signal.addEventListener("abort", dispose, { once: true });
     publish(initialCode);
+    recipe = mountRecipeApproval(container, {
+      payload: props.input.payload, call, signal: props.signal,
+      onApproved() {
+        if (disposed || approved) return;
+        approved = true;
+        publish(current);
+      },
+    });
   }
+  const recipeFocused = () => recipe?.contains(container.ownerDocument.activeElement) ?? false;
   return {
     update(next) {
       if (disposed) return;
       active = next.active;
-      editor.update(codeFromAnswer(next.answer), active);
+      current = codeFromAnswer(next.answer);
+      editor.update(current, active);
     },
     focus() { if (!disposed && active) editor.view.focus(); },
     getPreferredContentWidth() {
@@ -219,7 +237,14 @@ function mountCodeEditor(container: HTMLElement, props: CodeEditorProps): Plugin
       return preferredStarterWidth(editor, starter, widthMeasurement.signal);
     },
     handleKeyDown(key) {
-      if (disposed || !active || props.signal.aborted) return "pass";
+      if (disposed || props.signal.aborted) return "pass";
+      if (recipeFocused()) {
+        // Enter activates the focused approval control instead of submitting.
+        const focused = container.ownerDocument.activeElement;
+        if ((key === "Enter" || key === "Shift+Enter") && focused instanceof HTMLButtonElement) { focused.click(); return "handled"; }
+        return "pass";
+      }
+      if (!active) return "pass";
       if (key === "Tab") { indentMore(editor.view); return "handled"; }
       if (key === "Enter" || key === "Shift+Enter") { insertNewlineAndIndent(editor.view); return "handled"; }
       return "pass";
@@ -228,16 +253,16 @@ function mountCodeEditor(container: HTMLElement, props: CodeEditorProps): Plugin
   };
 }
 
-export function mountAnswerEditor(container: HTMLElement, props: PluginQuestionEditorProps<CodingQuestionPayload>): PluginQuestionEditorHandle {
-  return mountCodeEditor(container, props);
+export function mountAnswerEditor(container: HTMLElement, props: PluginQuestionEditorProps<CodingQuestionPayload>, call: BackendCall): PluginQuestionEditorHandle {
+  return mountCodeEditor(container, props, call);
 }
 
 /** Adapt only the public controlled-state vocabulary; no fabricated question identity. */
-export function mountSubmissionEditor(container: HTMLElement, props: PluginProblemEditorProps<CodingPayload>): PluginProblemEditorHandle {
+export function mountSubmissionEditor(container: HTMLElement, props: PluginProblemEditorProps<CodingPayload>, call: BackendCall): PluginProblemEditorHandle {
   const handle = mountCodeEditor(container, {
     input: props.input, signal: props.signal, active: props.active,
     answer: props.submission, onChange: props.onChange,
-  });
+  }, call);
   return {
     ...handle,
     update(next) { handle.update({ answer: next.submission, active: next.active }); },

@@ -7,8 +7,10 @@ thinking, and recorded test observations. Practice allows repeated attempts; onl
 native **conclude** tool assesses and closes the problem.
 
 **Local code execution is not sandboxed.** Teacher test code and learner code run with
-LearnHarness's user permissions and inherited environment: they can access files,
-network, and installed programs. A temporary working directory, timeout, and output
+LearnHarness's user permissions: they can access files, network, and installed programs.
+The learner reviews and approves each exact test command before Submit is enabled (see
+**Test command approval**), and the test process gets the app's environment without
+credentials or app-only variables. A temporary working directory, timeout, and output
 limits are operational safeguards, not security isolation. Use only with code you trust.
 
 ## Core plugin and requirements
@@ -32,7 +34,7 @@ submitted `footerContainer` slots; compatible hosts without these slots keep a r
 body fallback. The manifest's `minAppVersion` is only a numeric baseline, not proof that a host
 provides every required capability. Use matching host documentation and types.
 
-Runtimes, compilers, shells, and any required libraries must already be installed on
+Runtimes, compilers, and any required libraries must already be installed on
 the user's machine. This plugin bundles none of them and installs nothing. Programs
 resolve through the app process's **PATH**, which may differ from an interactive
 terminal, or through an explicit executable path supplied by the teacher. There is no
@@ -79,19 +81,23 @@ never changes the preferred width; long lines scroll inside the editor.
 
 On a valid submission, before saving and continuing the teacher, the plugin:
 
-1. Creates a fresh `data/test-runs/<questionId>/attempt-…/` working directory.
-2. Writes the exact submitted code to **`answer.txt`** as UTF-8.
-3. Launches `tests.program` with the literal `tests.args`, **without an implicit shell**,
+1. Checks that the learner approved this exact test command (see below); otherwise it
+   records an error outcome and runs nothing.
+2. Creates a fresh `data/test-runs/<questionId>/attempt-…/` working directory.
+3. Writes the exact submitted code to **`answer.txt`** as UTF-8.
+4. Launches `tests.program` with the literal `tests.args`, **without an implicit shell**,
    and sends `tests.code` to its standard input. The working directory is the fresh run.
-4. Records the exit status and up to **64 KiB per stream** of stdout/stderr, draining
+   The environment is the app's, minus `LH_*`, `ELECTRON_*`, `NODE_OPTIONS` and any
+   name containing KEY, TOKEN, SECRET, PASSW, CREDENTIAL or AUTH.
+5. Records the exit status and up to **64 KiB per stream** of stdout/stderr, draining
    excess output. Text is decoded as UTF-8; truncated incomplete final characters are
    omitted. Enforces a **30-second** process deadline.
-5. Removes the attempt directory, including compiler output and other files written
+6. Removes the attempt directory, including compiler output and other files written
    inside it. Empty question directories can remain. The host saves the accepted
    answer and grading outcome and continues the ordinary teacher.
 
 There is no language-specific execution convention to maintain. The teacher chooses
-an installed interpreter or shell and writes the complete driver/test code. For example,
+an installed interpreter or compiler and writes the complete driver/test code. For example,
 Python tests can be supplied in the original tool call as:
 
 ```json
@@ -107,14 +113,39 @@ Python tests can be supplied in the original tool call as:
 }
 ```
 
-For C++, the teacher can choose `program: "sh"`, `args: ["-s"]` and send a shell
-script that writes a small test driver including `answer.txt`, invokes the user's
+For C++, the teacher can choose `program: "python3"`, `args: ["-"]` and send a Python
+driver that writes a small test program including `answer.txt`, invokes the user's
 compiler, then runs the executable. JavaScript can use `node` with `["-"]`; other
 languages use whichever installed tools can interpret or compile the supplied driver.
 The teacher is responsible for genuinely checking the answer and exiting nonzero
-on test failure. A shell is an explicit program choice, never runner interpolation.
+on test failure. Shells and launchers (`sh`, `bash`, `zsh`, `cmd`, `powershell`, `pwsh`,
+`env`, `sudo`, `xargs`, `wsl` and similar) are refused as `tests.program`, by name and
+regardless of path, case or `.exe`/`.cmd`/`.bat`/`.com` suffix: when the question is
+posed, when it is graded and again in the runner.
 Tests must not install/download runtimes, compilers, or packages or change machine
 configuration. No separate teacher tool call or workspace-management step is needed.
+
+### Test command approval
+
+Below the code editor, a pending question or problem shows its **Test command**: the
+program and arguments as one command line, the test code that goes to its standard
+input (read-only), and the note *Runs on your computer with your permissions when you
+submit.* Submit stays blocked (the editor publishes `unready`) until the learner chooses
+**Approve and enable Submit**. The panel then collapses to *Test command approved*,
+which can be reopened.
+
+Approval is recorded by the backend, not the page: the frontend sends the recipe to the
+`approve-tests` operation, and the backend stores a SHA-256 of the exact program,
+arguments and code in `<plugin data>/approved-tests.json` (the most recent 2,000).
+`tests-approved` reports whether a recipe is approved, so an approved command stays
+approved across remounts and restarts. Grading and practice processing check the
+stored approval themselves before running anything; any change to the program,
+arguments or code needs a new approval. Only the learner's own UI calls these
+operations; the agent can pose a recipe but cannot approve it. Every failure (an
+unavailable backend, a refused or invalid recipe) leaves Submit blocked.
+
+Saved answers and practice attempts with a recorded test outcome also show a collapsed
+**Test command** disclosure, so the command that ran stays reviewable.
 
 ### Results and lifecycle
 
@@ -328,7 +359,7 @@ npm run test:browser          # built plugin in a disposable Chrome fixture
 Unit tests cover contracts, parser diagnostics, runner bytes/arguments/environment,
 workspace cleanup, launch errors, output limits, timeout/cancellation, registration
 and result parsing. They execute real trusted test programs; they are not sandboxed.
-The browser fixture covers editing keys, drafts, saved teaching/practice presentation,
+The browser fixture covers editing keys, drafts, test command approval, saved teaching/practice presentation,
 badges, output/solution disclosures and cleanup. It requires local Chrome/Chromium
 (`CHROME_PATH` or a supported default path) and mocks the host, including Markdown
 mounts. It does not exercise actual host submission authority, Markdown rendering,

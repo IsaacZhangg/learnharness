@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { runTests } from "../src/runner.ts";
+import { runTests, testEnvironment } from "../src/runner.ts";
 import type { CodingTests } from "../src/test-result.ts";
 
 async function fixture(t: TestContext) {
@@ -335,4 +335,34 @@ test("fixed 30 second timeout settles with ordinary and escaped inherited-pipe d
       } finally { await cleanupEscaped(escapedPid!); }
     }),
   ]);
+});
+
+test("the test process gets the toolchain environment without credentials or app-only variables", async (t) => {
+  const { dataDirectory, questionId, answer } = await fixture(t);
+  const planted = {
+    LH_DESKTOP_API_SECRET: "a".repeat(64), LH_DESKTOP_SERVER: "1", OPENAI_API_KEY: "sk-fixture", GITHUB_TOKEN: "ghp-fixture",
+    my_db_password: "pw", AWS_SECRET_ACCESS_KEY: "aws", NPM_AUTH: "npm", GOOGLE_APPLICATION_CREDENTIALS: "/x", NODE_OPTIONS: "--require /x",
+    ELECTRON_RUN_AS_NODE: "1", JAVA_HOME: "/opt/jdk", GOPATH: "/go",
+  };
+  const previous = Object.fromEntries(Object.keys(planted).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, planted);
+  t.after(() => { for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  const result = await runTests({ dataDirectory, questionId, answer, tests: nodeTests("process.stdout.write(JSON.stringify(process.env))") });
+  assert.equal(result.status, "passed");
+  const seen = JSON.parse(result.stdout) as Record<string, string>;
+  for (const name of ["LH_DESKTOP_API_SECRET", "LH_DESKTOP_SERVER", "OPENAI_API_KEY", "GITHUB_TOKEN", "my_db_password", "AWS_SECRET_ACCESS_KEY", "NPM_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"])
+    assert.equal(name in seen, false, name);
+  assert.equal(seen.JAVA_HOME, "/opt/jdk");
+  assert.equal(seen.GOPATH, "/go");
+  assert.equal(seen.PATH, process.env.PATH);
+  assert.deepEqual(testEnvironment({ NODE_ENV: "test", PATH: "/bin", lh_lower: "x", Home: "/h" }), { NODE_ENV: "test", PATH: "/bin", Home: "/h" });
+});
+
+test("the runner itself refuses shells and launchers without spawning", async (t) => {
+  const { dataDirectory, questionId, answer } = await fixture(t);
+  const result = await runTests({ dataDirectory, questionId, answer, tests: { program: "/bin/sh", args: ["-s"], code: "exit 0" } });
+  assert.equal(result.status, "error");
+  assert.equal(result.exitCode, null);
+  assert.match(result.message!, /Refused to launch a shell or launcher \(sh\)/);
+  await assertEmptyWorkspace(dataDirectory, questionId);
 });

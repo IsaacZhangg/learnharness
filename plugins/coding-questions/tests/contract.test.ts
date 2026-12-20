@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Compile } from "typebox/compile";
 import type { PluginBackendContext, PluginQuestionTypeDefinition } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
-import { definition, instructions, practiceInstructions, problemDefinition, isReady, normalizeLineEndings, readTests } from "../src/contract.ts";
+import { blockedProgram, definition, instructions, practiceInstructions, problemDefinition, isReady, normalizeLineEndings, readTests, recipeHash } from "../src/contract.ts";
 import { findLanguage } from "../src/editor.ts";
 
 const question = Compile(definition.questionSchema);
@@ -13,11 +13,14 @@ const modelSolution = "```python\ndef example():\n    return 42\n```\n\nReturn t
 
 test("teacher question and practice problem register separately with role-scoped instructions and cleanup", () => {
   const calls: unknown[] = [];
+  const operations: string[] = [];
   const cleanup = activate({
+    dataDirectory: "/coding-contract-fixture-unused",
+    handle(name: string) { operations.push(name); return () => { operations.push(`${name} disposed`); }; },
     registerQuestionType(value) { calls.push(value); return () => { calls.push("question disposed"); }; },
     registerProblemType(value) { calls.push(value); return () => { calls.push("problem disposed"); }; },
     registerInstructions(value) { calls.push(value); return () => { calls.push("instructions disposed"); }; },
-  } as PluginBackendContext);
+  } as Partial<PluginBackendContext> as PluginBackendContext);
   const registered = calls[0] as PluginQuestionTypeDefinition;
   assert.equal(typeof registered.gradeAnswer, "function");
   const { gradeAnswer: _grader, ...rest } = registered;
@@ -34,8 +37,10 @@ test("teacher question and practice problem register separately with role-scoped
   assert.equal("execute" in definition, false);
   assert.equal(definition.showThinking, true);
   assert.equal("validateAnswer" in definition, false);
+  assert.deepEqual(operations, ["approve-tests", "tests-approved"]);
   cleanup();
   assert.deepEqual(calls.slice(4), ["instructions disposed", "instructions disposed", "problem disposed", "question disposed"]);
+  assert.deepEqual(operations.slice(2), ["tests-approved disposed", "approve-tests disposed"]);
 });
 
 test("practice requires language and tests, shares the code schema and keeps the solution in host common fields", () => {
@@ -109,4 +114,30 @@ test("every standard language module can load locally", async () => {
   const { languages } = await import("@codemirror/language-data");
   assert.ok(languages.length > 100);
   for (const language of languages) assert.ok(await language.load(), language.name);
+});
+
+test("shells and launchers are refused as test programs, in any spelling; runtimes and compilers stay allowed", () => {
+  for (const program of ["sh", "bash", "/bin/sh", "/usr/bin/env", "BASH", "zsh", "cmd", "cmd.exe", "CMD.EXE", "C:\\Windows\\System32\\cmd.exe", "powershell.exe", "pwsh", "busybox", "nohup", "setsid", "sudo", "xargs", " sh ", "wsl.exe"])
+    assert.notEqual(blockedProgram(program), undefined, program);
+  for (const program of ["python3", "node", "/usr/bin/python3", process.execPath, "ruby", "javac", "gcc", "go", "cargo", "/path with spaces/custom-runtime", "shellcheck", "bashful", "envoy"])
+    assert.equal(blockedProgram(program), undefined, program);
+  const payload = (program: string) => ({ language: "python", tests: { program, args: ["-s"], code: "echo hi" }, modelSolution: "x" });
+  assert.throws(() => readTests(payload("/bin/bash")), /shell or launcher \(bash\)/);
+  const context = (program: string) => ({ chatId: "c", variant: "teach" as const, contractVersion: 1, input: { question: "q", payload: payload(program) } });
+  assert.deepEqual(definition.validateQuestion(context("env")), ["tests.program must be a language runtime or compiler, not a shell or launcher (env)."]);
+  assert.equal(definition.validateQuestion(context("python3")), undefined);
+  const problemContext = (program: string) => ({ chatId: "c", contractVersion: 1, input: { statement: "s", mode: "composition" as const, modelSolution: "x", payload: payload(program) } });
+  assert.deepEqual(problemDefinition.validateProblem(problemContext("sh")), ["tests.program must be a language runtime or compiler, not a shell or launcher (sh)."]);
+  assert.equal(problemDefinition.validateProblem(problemContext("node")), undefined);
+  assert.doesNotMatch(instructions, /a shell with/);
+  assert.match(instructions, /approves the exact program, arguments and test code/);
+});
+
+test("recipe hashes identify one exact recipe", async () => {
+  const base = { program: "python3", args: ["-"], code: "print(1)" };
+  const hash = await recipeHash(base);
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(await recipeHash({ ...base }), hash);
+  for (const changed of [{ ...base, program: "python" }, { ...base, args: ["-", "x"] }, { ...base, args: ["-x"] }, { ...base, code: "print(1) " }, { program: "python3", args: [], code: "-print(1)" }])
+    assert.notEqual(await recipeHash(changed), hash);
 });
