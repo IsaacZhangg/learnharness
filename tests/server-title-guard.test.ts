@@ -102,7 +102,7 @@ async function serverLaunch(platform: string) {
 				return child;
 			},
 		} : mainRequire(id),
-		process: { platform, argv: [], env: { FIXTURE: "kept" }, on() {}, execPath: "/fixture/LearnHarness", resourcesPath: "/fixture/resources with spaces" },
+		process: { platform, argv: [], env: { FIXTURE: "kept", LH_DESKTOP_API_SECRET: "inherited-from-a-launch-environment" }, on() {}, execPath: "/fixture/LearnHarness", resourcesPath: "/fixture/resources with spaces" },
 		__dirname: path.dirname(mainFile),
 	};
 	runInNewContext(mainSource, context, { filename: mainFile });
@@ -116,9 +116,10 @@ describe("backend-only preload wiring and packaging", () => {
 			const launch = await serverLaunch(platform);
 			const entry = path.join("/fixture/resources with spaces", "server", "standalone", "server.js");
 			assert.equal(launch.binary, "/fixture/LearnHarness");
+			const loader = ["--require", path.join("/fixture/resources with spaces", "server-secret-loader.cjs")];
 			assert.deepEqual(launch.args, platform === "darwin"
-				? ["--require", path.join("/fixture/resources with spaces", "server-title-guard.cjs"), entry]
-				: [entry]);
+				? [...loader, "--require", path.join("/fixture/resources with spaces", "server-title-guard.cjs"), entry]
+				: [...loader, entry]);
 			assert.equal(launch.options.cwd, path.dirname(entry));
 			assert.equal(launch.options.env.NODE_OPTIONS, undefined, "do not add NODE_OPTIONS to the child environment");
 			assert.equal(launch.options.env.ELECTRON_RUN_AS_NODE, "1");
@@ -128,6 +129,7 @@ describe("backend-only preload wiring and packaging", () => {
 			assert.equal(launch.options.env.PORT, "54321");
 			assert.equal(launch.options.env.HOSTNAME, "127.0.0.1");
 			assert.equal(launch.options.env.FIXTURE, "kept");
+			assert.equal(launch.options.env.LH_DESKTOP_API_SECRET, undefined, "the secret arrives over IPC, never in the spawn environment");
 			assert.deepEqual(launch.options.stdio, ["ignore", "pipe", "pipe", "ipc"]);
 		});
 	}
@@ -146,6 +148,8 @@ describe("backend-only preload wiring and packaging", () => {
 				assert.ok(matchers.some((matcher: { to: string }) => matcher.to === path.join(destination, "server")), "shared standalone payload remains included");
 				const guards = matchers.filter((matcher: { to: string }) => matcher.to === path.join(destination, "server-title-guard.cjs"));
 				assert.equal(guards.length, platform === "mac" ? 1 : 0);
+				const loaders = matchers.filter((matcher: { to: string }) => matcher.to === path.join(destination, "server-secret-loader.cjs"));
+				assert.equal(loaders.length, 1, `${platform} ships the secret loader outside ASAR`);
 				if (platform === "mac") {
 					await copyFiles(guards, null, false);
 					assert.equal(readFileSync(path.join(destination, "server-title-guard.cjs"), "utf8"), guardSource);

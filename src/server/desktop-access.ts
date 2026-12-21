@@ -58,6 +58,10 @@ export function browserHostAllowed(host: string | null, env: Record<string, stri
  * Proxy's truncated body clone. Check before any route-specific work. */
 export function apiRequestRefusal(request: Request, env: Record<string, string | undefined> = process.env): string | undefined {
 	if (browserOnlyMode(env)) return browserAPIRefusal(request, env);
+	// The desktop window uses 127.0.0.1:<port>; a rebound DNS name never qualifies.
+	if (!browserHostAllowed(request.headers.get("host") ?? new URL(request.url).host, env)) {
+		return "This host name is not allowed. Use localhost or an IP address, or add the name to LH_ALLOWED_HOSTS.";
+	}
 	if (!desktopAPIAuthorized(request.headers, env)) return "Desktop API access requires the trusted LearnHarness window.";
 }
 

@@ -105,6 +105,15 @@ async function screenshot(name) {
   const file = path.join(scratch, `${name}.png`);
   await page.screenshot({ path: file, fullPage: true }); evidence.screenshots.push(file);
 }
+// The learner approves each exact test command below the editor before Submit.
+async function approveTestCommand(label) {
+  const approve = `${dock} .lh-coding-recipe__approve`;
+  await page.waitForSelector(approve, { visible: true });
+  assert.equal(await page.$eval(`${dock} .lh-coding-recipe__note`, node => node.textContent), "Runs on your computer with your permissions when you submit.");
+  await page.locator(approve).click();
+  await page.waitForSelector(`${dock} .lh-coding-recipe > .lh-coding-test-command`, { visible: true });
+  (evidence.testCommandApprovals ??= []).push(label);
+}
 async function chord(key) { await page.keyboard.down(mod); try { await page.keyboard.press(key); } finally { await page.keyboard.up(mod); } }
 const snapshots = record => record.messages.flatMap(message => Object.values(message.lhQuestions ?? {})).filter(entry => entry.questionId);
 const streamSnapshots = () => [...streams.values()].map(({ buffered, chunks, ...entry }) => ({ ...entry, text: Buffer.concat([buffered ?? Buffer.alloc(0), ...chunks]).toString("utf8") }));
@@ -515,7 +524,7 @@ try {
   evidence.stage = "predict";
   await send("CODING_NATIVE_PREDICT");
   await page.waitForSelector(editor, { visible: true }); await waitSettled();
-  await assertHealthyFrame("predict");
+  await assertHealthyFrame("predict"); await approveTestCommand("predict");
   const predictRecord = await read(), predict = snapshots(predictRecord).at(-1);
   assert.equal(predict.pluginId, manifest.id); assert.equal(predict.typeId, "code"); assert.equal(predict.contractVersion, 1);
   assert.equal(predict.protocolVersion, 2); assert.equal(predict.requiresGrading, true);
@@ -620,7 +629,7 @@ try {
   await page.waitForSelector(editor, { visible: true }); await waitSettled();
   assert.equal(await page.$eval('[data-testid="reading-thinking-field"] [contenteditable="true"]', node => node.textContent), readingText);
   assert.equal(await code(dock), starter);
-  await assertHealthyFrame("check");
+  await assertHealthyFrame("check"); await approveTestCommand("check");
   const checkThinkingFirst = "Separate after-reveal host thinking, never mixed into the answer.";
   const checkThinkingLast = "Shift+Enter keeps this second line in the thinking channel.  ";
   const checkThinking = `${checkThinkingFirst}\n${checkThinkingLast}`;
@@ -683,7 +692,7 @@ try {
   await page.locator('[data-testid="reading-thinking-field"] [contenteditable="true"]').fill(errorReading);
   await page.locator('[data-testid="teach-check-reveal"]').click();
   await page.waitForSelector(editor, { visible: true }); await waitSettled();
-  await assertHealthyFrame("run-error check");
+  await assertHealthyFrame("run-error check"); await approveTestCommand("run-error check");
   const errorCheck = snapshots(await read()).at(-1);
   assert.equal(errorCheck.input.type, "check"); assert.equal(errorCheck.protocolVersion, 2); assert.equal(errorCheck.requiresGrading, true);
   assert.deepEqual(errorCheck.input.payload, { language: "javascript", starterCode: starter, tests: errorTests, modelSolution });

@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { execFileSync } from "node:child_process";
 import { after, describe, it } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { createFauxCore } from "@earendil-works/pi-ai";
@@ -64,7 +65,7 @@ await write(`unrelated/custom-keys.json.tmp-${uuid}`, "ordinary file\n");
 await write("unrelated/.ssh/notes.md", "ordinary outside-home directory\n");
 for (const name of [".env", ".env.example", ".env.template", ".ENV.production"]) await write(`elsewhere/${name}`);
 
-const { isSensitivePath, resolveSourcePath, sensitiveHomeLocations, walkFiles } = await import("../src/agent/tools/fs-shared.ts");
+const { isSensitivePath, isSystemPath, resolveSourcePath, sensitiveHomeLocations, walkFiles } = await import("../src/agent/tools/fs-shared.ts");
 const { readTool, createReadTool } = await import("../src/agent/tools/read.ts");
 const { lsTool } = await import("../src/agent/tools/ls.ts");
 const { findTool } = await import("../src/agent/tools/find.ts");
@@ -378,5 +379,67 @@ describe("source access: path spelling", () => {
 			assert.equal(isSensitivePath(path.join(winHome, "notes", ".env:stream"), winHome, winAuth), true);
 			assert.equal(isSensitivePath(path.join(winHome, ".sship", "key"), winHome, winAuth), false);
 		}
+	});
+});
+
+describe("source access: system, app-private and non-regular paths", () => {
+	it("refuses kernel and device filesystems, lexically and through a symlink", async () => {
+		if (process.platform === "win32") return;
+		for (const file of ["/proc/self/environ", "/proc", "/dev/zero", "/sys/kernel"]) assert.equal(isSensitivePath(file, home), true, file);
+		for (const file of ["/procedure/notes.md", "/devices.md", path.join(home, "proc", "notes.md")]) assert.equal(isSensitivePath(file, home), false, file);
+		await assert.rejects(readTool.execute!("s", { path: "/dev/zero" }), denied);
+		if (process.platform !== "linux") return;
+		await assert.rejects(readTool.execute!("s", { path: "/proc/self/environ" }), denied);
+		await assert.rejects(grepTool.execute!("s", { path: "/proc/self", pattern: "PATH" }), denied);
+		const alias = path.join(root, "system-alias", "environ");
+		await fs.mkdir(path.dirname(alias), { recursive: true });
+		await link("/proc/self/environ", alias);
+		await assert.rejects(readTool.execute!("s", { path: alias }), denied);
+	});
+
+	it("recognizes Windows device namespaces but not long-path spellings", () => {
+		for (const file of ["\\\\.\\PhysicalDrive0", "\\\\.\\pipe\\x", "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x"]) assert.equal(isSystemPath(file, "win32"), true, file);
+		for (const file of ["\\\\?\\C:\\Users\\me\\notes.md", "C:\\Users\\me\\notes.md"]) assert.equal(isSystemPath(file, "win32"), false, file);
+	});
+
+	it("refuses more credential stores, histories and browser profiles, in any case", () => {
+		for (const location of [
+			".config/gh/hosts.yml", ".CONFIG/GH/hosts.yml", ".config/github-copilot/apps.json", ".copilot/config.json", ".pi/agent/auth.json",
+			".local/share/opencode/auth.json", ".bash_history", ".ZSH_HISTORY", ".local/share/fish/fish_history", ".python_history",
+			".node_repl_history", ".psql_history", ".mysql_history", ".pgpass", ".vault-token", ".cargo/credentials", ".cargo/credentials.toml",
+			".terraform.d/credentials.tfrc.json", "AppData/Roaming/gcloud/credentials.db", "AppData/Roaming/GitHub CLI/hosts.yml",
+			".config/vivaldi/Default/Cookies", ".config/opera/Cookies", ".config/arc/x", "Library/Application Support/Arc/User Data",
+			"Library/Application Support/Vivaldi/Default", "Library/Application Support/com.operasoftware.Opera/Cookies",
+			"AppData/Local/Vivaldi/User Data", "AppData/Roaming/Opera Software/Opera Stable",
+		]) assert.equal(isSensitivePath(path.join(home, ...location.split("/")), home), true, location);
+		for (const location of ["notes/.bash_history.md", ".config/ghost/notes.md", ".pip/notes.md", ".bash_history_notes.md"]) {
+			assert.equal(isSensitivePath(path.join(home, ...location.split("/")), home), false, location);
+		}
+	});
+
+	it("desktop mode refuses the app folder except learning data", async () => {
+		const logs = path.join(root, "private", "logs", "main.log");
+		const before = process.env.LH_DESKTOP_SERVER;
+		process.env.LH_DESKTOP_SERVER = "1";
+		try {
+			assert.equal(isSensitivePath(logs, home, auth), true);
+			await assert.rejects(readTool.execute!("s", { path: logs }), denied);
+			await assert.rejects(readTool.execute!("s", { path: path.join(root, "keyfiles", "logs", "main.log") }), denied);
+			assert.match(await text(readTool, { path: path.join(data, "chats", "session.json") }), /synthetic learning conversation/);
+			assert.match(await text(readTool, { path: path.join(root, "home", "notes", "topic.md") }), /ordinary study notes/);
+		} finally {
+			if (before === undefined) delete process.env.LH_DESKTOP_SERVER; else process.env.LH_DESKTOP_SERVER = before;
+		}
+		assert.match(await text(readTool, { path: logs }), /ordinary/, "Dev and browser-only mode keep the checkout readable");
+	});
+
+	it("read and direct grep refuse directories and FIFOs", async () => {
+		await assert.rejects(readTool.execute!("s", { path: path.join(home, "notes") }), /is not a regular file/);
+		if (process.platform === "win32") return;
+		const fifo = path.join(root, "fifos", "pipe");
+		await fs.mkdir(path.dirname(fifo), { recursive: true });
+		execFileSync("mkfifo", [fifo]);
+		await assert.rejects(readTool.execute!("s", { path: fifo }), /is not a regular file/);
+		await assert.rejects(grepTool.execute!("s", { path: fifo, pattern: "x" }), /is not a regular file/);
 	});
 });

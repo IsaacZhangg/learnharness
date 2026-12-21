@@ -33,6 +33,7 @@ const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
 const { desktopAPIHeaders } = require("./desktop-api.cjs");
+const { deliverDesktopSecret } = require("./desktop-secret.cjs");
 const { repointDesktopEntries } = require("./desktop-entry.cjs");
 const { registerUIPreferences } = require("./ui-preferences.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
@@ -217,29 +218,33 @@ function log(line) {
 
 function startServer(port) {
 	return new Promise((resolve, reject) => {
+		// Every backend preloads the secret loader: the desktop API secret
+		// arrives over IPC after spawn, never in the exec-time environment.
+		const loader = ["--require", path.join(process.resourcesPath, "server-secret-loader.cjs")];
+		const env = {
+			...process.env,
+			ELECTRON_RUN_AS_NODE: "1",
+			NODE_ENV: "production",
+			PORT: String(port),
+			HOSTNAME: "127.0.0.1", // the server defaults to 0.0.0.0 — never
+			LH_DATA_DIR: DATA_DIR(),
+			// The auth/keys store — the child reads AND writes this file itself
+			// (no env injection anymore: a spawn-time copy would shadow every
+			// settings-page key change until restart; env wins over file).
+			LH_AUTH_FILE: AUTH_FILE(),
+			LH_DESKTOP_SERVER: "1",
+		};
+		delete env.LH_DESKTOP_API_SECRET;
 		const child = spawn(
 			process.execPath,
-			// Only the macOS backend needs this: Next's native title setter
-			// otherwise checks this Node-mode process in as a foreground app.
+			// Only the macOS backend needs the title guard: Next's native title
+			// setter otherwise checks this Node-mode process in as a foreground app.
 			process.platform === "darwin"
-				? ["--require", path.join(process.resourcesPath, "server-title-guard.cjs"), serverEntry()]
-				: [serverEntry()],
+				? [...loader, "--require", path.join(process.resourcesPath, "server-title-guard.cjs"), serverEntry()]
+				: [...loader, serverEntry()],
 			{
 				cwd: path.dirname(serverEntry()),
-				env: {
-					...process.env,
-					ELECTRON_RUN_AS_NODE: "1",
-					NODE_ENV: "production",
-					PORT: String(port),
-					HOSTNAME: "127.0.0.1", // the server defaults to 0.0.0.0 — never
-					LH_DATA_DIR: DATA_DIR(),
-					// The auth/keys store — the child reads AND writes this file itself
-					// (no env injection anymore: a spawn-time copy would shadow every
-					// settings-page key change until restart; env wins over file).
-					LH_AUTH_FILE: AUTH_FILE(),
-					LH_DESKTOP_SERVER: "1",
-					LH_DESKTOP_API_SECRET: desktopAPISecret,
-				},
+				env,
 				stdio: ["ignore", "pipe", "pipe", "ipc"],
 			},
 		);
@@ -741,7 +746,16 @@ async function main() {
 		await subscriptions.ready;
 		log(`starting server: ${serverEntry()}`);
 		log(`data dir: ${DATA_DIR()}${fs.existsSync(AUTH_FILE()) ? " · auth.json: present" : " · auth.json: ABSENT (no BYOK keys yet)"}`);
-		await startServer(new URL(url).port);
+		const server = await startServer(new URL(url).port);
+		try {
+			await deliverDesktopSecret(server, desktopAPISecret);
+		} catch (error) {
+			// Fail closed: without the secret every desktop API call is refused.
+			log(`server startup failed: ${error?.message ?? error}`);
+			killServer();
+			app.exit(1);
+			return;
+		}
 		await waitUntilUp(url);
 		log(`server up: ${url}`);
 	} else {

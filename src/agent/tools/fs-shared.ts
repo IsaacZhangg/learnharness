@@ -81,7 +81,57 @@ const SENSITIVE_HOME_PATHS = [
 	"AppData/Local/BraveSoftware",
 	"AppData/Local/Microsoft/Edge",
 	"AppData/Roaming/Mozilla",
+	// Other CLI and agent credentials and transcripts.
+	".config/gh",
+	".config/github-copilot",
+	".copilot",
+	".pi",
+	".local/share/opencode",
+	// Shell and REPL histories routinely hold pasted tokens.
+	".bash_history",
+	".zsh_history",
+	".local/share/fish/fish_history",
+	".python_history",
+	".node_repl_history",
+	".psql_history",
+	".mysql_history",
+	".pgpass",
+	".vault-token",
+	".cargo/credentials",
+	".cargo/credentials.toml",
+	".terraform.d",
+	"AppData/Roaming/gcloud",
+	"AppData/Roaming/GitHub CLI",
+	".config/vivaldi",
+	".config/opera",
+	".config/arc",
+	"Library/Application Support/Arc",
+	"Library/Application Support/Vivaldi",
+	"Library/Application Support/com.operasoftware.Opera",
+	"AppData/Local/Vivaldi",
+	"AppData/Roaming/Opera Software",
 ];
+
+/** Kernel and device filesystems expose process environments, memory and
+ *  devices rather than learner files: never read, whatever the policy. */
+const POSIX_SYSTEM_ROOTS = ["/proc", "/sys", "/dev"];
+const WINDOWS_DEVICE_PREFIXES = ["\\\\.\\", "\\\\?\\globalroot"];
+
+export function isSystemPath(absolute: string, platform: NodeJS.Platform = process.platform): boolean {
+	if (platform === "win32") {
+		const lower = absolute.toLowerCase();
+		return WINDOWS_DEVICE_PREFIXES.some((prefix) => lower.startsWith(prefix));
+	}
+	return POSIX_SYSTEM_ROOTS.some((root) => isWithin(absolute, root));
+}
+
+/** Desktop only: the Electron userData folder holds cookies, storage, logs
+ *  and credentials next to the learning data. Everything there but the data
+ *  folder is app-private. In dev and browser-only mode that folder is the
+ *  checkout, so the rule does not apply. */
+function isAppPrivatePath(absolute: string, appDirectory: string, dataDir: string): boolean {
+	return process.env.LH_DESKTOP_SERVER === "1" && isWithin(absolute, appDirectory) && !isWithin(absolute, dataDir);
+}
 
 /** Templates are deliberately included: their names do not guarantee safe contents. */
 const ENV_FILE = /^\.env(\..*)?$/i;
@@ -120,11 +170,12 @@ function isCredentialTemp(absolute: string, directory: string, authBasename: str
  *  Only credentials are app-private denials: learning data remains readable. */
 export function isSensitivePath(absolute: string, home: string = os.homedir(), authFile: string = AUTH_FILE): boolean {
 	const file = comparisonPath(absolute);
-	return ENV_FILE.test(path.basename(file)) ||
+	return isSystemPath(absolute) || isSystemPath(file) || ENV_FILE.test(path.basename(file)) ||
 		SENSITIVE_HOME_PATHS.some((p) => isWithin(file, path.join(home, p), true)) ||
 		credentialFiles(authFile).some((p) => isWithin(file, p)) ||
 		isCredentialTemp(file, path.dirname(authFile), path.basename(comparisonPath(authFile))) ||
-		isPluginCredential(file, PATHS.data);
+		isPluginCredential(file, PATHS.data) ||
+		isAppPrivatePath(file, path.dirname(authFile), PATHS.data);
 }
 
 /** An unrelated inaccessible/broken protected root must not break ordinary
@@ -173,6 +224,7 @@ function sourcePathCheck(home = os.homedir()): (absolute: string) => boolean {
 	const credentialDir = protectedRealPath(path.dirname(AUTH_FILE));
 	const dataDir = protectedRealPath(PATHS.data);
 	return (absolute) => isSensitivePath(absolute, home) || isPluginCredential(absolute, dataDir) ||
+		isAppPrivatePath(absolute, credentialDir, dataDir) ||
 		homeRoots.some((p) => isWithin(absolute, p, true)) ||
 		files.some((p) => isWithin(absolute, p)) || isCredentialTemp(absolute, credentialDir, path.basename(comparisonPath(AUTH_FILE)));
 }

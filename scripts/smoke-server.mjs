@@ -30,6 +30,7 @@ import { verifyProviderRuntime } from "./smoke-provider-runtime.mjs";
 import { createPluginSmokeFixture, verifyPluginServer } from "./smoke-plugin-runtime.mjs";
 import { verifyCorePlugins } from "./smoke-core-plugins.mjs";
 import { verifyCompressionRuntime } from "./smoke-compression-runtime.mjs";
+import { verifyDesktopSecretHandoff } from "./smoke-desktop-secret.mjs";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -193,6 +194,8 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 			if (status !== 200) throw new Error(`GET ${route} → ${status} (expected 200)`);
 			console.log(`[smoke-server] GET ${route} → 200`);
 		}
+		// 3) Desktop mode: the secret arrives over IPC, never in the environment.
+		await verifyDesktopSecretHandoff({ standalone, runtime: RUNTIME, electron: ELECTRON_MODE, port: await freePort(), env: probeEnv(process.env, home) });
 		await verifyCorePlugins({ root: ROOT, standalone, dataDirectory: dataDir, url });
 		await verifyPluginServer(url, home);
 		if (BROWSER_MODE) {

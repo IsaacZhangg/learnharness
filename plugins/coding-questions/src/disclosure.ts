@@ -1,5 +1,5 @@
 /** A tucked text-only control, matching the native quiz's Why button. */
-export function mountDisclosure(container: HTMLElement, kind: "test-output" | "model-solution", label: string, signal: AbortSignal, render: (body: HTMLElement) => void | (() => void)): () => void {
+export function mountDisclosure(container: HTMLElement, kind: "test-output" | "model-solution" | "test-command", label: string, signal: AbortSignal, render: (body: HTMLElement) => void | (() => void), hideLabel = `Hide ${label.toLowerCase()}`): () => void {
   const document = container.ownerDocument;
   const root = document.createElement("div");
   root.className = `lh-coding-disclosure lh-coding-${kind}`;
@@ -33,7 +33,7 @@ export function mountDisclosure(container: HTMLElement, kind: "test-output" | "m
     if (disposed || signal.aborted) return;
     if (open) { close(); return; }
     open = true;
-    button.textContent = `Hide ${label.toLowerCase()}`;
+    button.textContent = hideLabel;
     button.setAttribute("aria-expanded", "true");
     root.append(body);
     try {

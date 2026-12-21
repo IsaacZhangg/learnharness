@@ -90,6 +90,9 @@ test("real coding registration poses once, processes revisions before continuati
     assert.equal(response.status, 200, await response.clone().text());
     const turn = runningTurn(chat.id); if (turn) await new Response(turn.subscribe()).text();
   };
+  // The learner's UI approves the exact test command through the plugin's backend.
+  assert.equal(await host.call(pluginId, "tests-approved", { tests: input.payload.tests }), false);
+  assert.equal(await host.call(pluginId, "approve-tests", { tests: input.payload.tests }), true);
   const wrong = "  function square(x) { return x; }  \n\n", revised = "  function square(x) { return x * x; }  \n\n";
   await post(wrong, "First reasoning");
   assert.equal(submissions().length, 1);

@@ -3,6 +3,7 @@ import { QUESTION_TYPE_ID, PROBLEM_TYPE_ID, type CodingPayload, type CodingQuest
 import { mountAnswered, mountAnswerEditor, mountSubmissionEditor } from "./editor.ts";
 import { mountTestResult, testResultBadge } from "./result-view.ts";
 import { mountModelSolution } from "./solution-view.ts";
+import { mountRecordedRecipe } from "./recipe-view.ts";
 import { mountSavedQuestion } from "./question-view.ts";
 import { readTestResult, type CodingTestResult } from "./test-result.ts";
 
@@ -26,17 +27,18 @@ export function activate(ctx: PluginFrontendContext): () => void {
   const unregisterQuestion = ctx.registerQuestionRenderer({
     id: QUESTION_TYPE_ID,
     supportedContractVersions: [1],
-    mountAnswerEditor,
+    mountAnswerEditor: (container, props) => mountAnswerEditor(container, props, ctx.call),
     formatGradingBadge: formatTestBadge,
     mountAnswered(container, props) {
       if (props.signal.aborted) return;
       let questionCleanup: (() => void) | undefined;
       let codeCleanup: (() => void) | undefined;
       let resultCleanup: (() => void) | undefined;
+      let recipeCleanup: (() => void) | undefined;
       let solutionCleanup: (() => void) | undefined;
       const dispose = () => {
         try { questionCleanup?.(); }
-        finally { try { codeCleanup?.(); } finally { try { resultCleanup?.(); } finally { solutionCleanup?.(); } } }
+        finally { try { codeCleanup?.(); } finally { try { resultCleanup?.(); } finally { try { recipeCleanup?.(); } finally { solutionCleanup?.(); } } } }
       };
       try {
         questionCleanup = mountSavedQuestion(container, ctx.ui, props.input.question, props.signal);
@@ -44,6 +46,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         codeCleanup = mountAnswered(container, props);
         if (props.grading !== undefined) {
           resultCleanup = mountRecordedTests(container, ctx, props.grading, props);
+          recipeCleanup = mountRecordedRecipe(props.footerContainer ?? container, props.input.payload, props.signal);
         }
         solutionCleanup = mountModelSolution(props.footerContainer ?? container, ctx.ui, props.input.payload.modelSolution, props.signal);
         return dispose;
@@ -53,17 +56,19 @@ export function activate(ctx: PluginFrontendContext): () => void {
   const unregisterProblem = ctx.registerProblemRenderer({
     id: PROBLEM_TYPE_ID,
     supportedContractVersions: [1],
-    mountSubmissionEditor,
+    mountSubmissionEditor: (container, props) => mountSubmissionEditor(container, props, ctx.call),
     formatProcessingBadge: formatTestBadge,
     mountSubmitted(container, props) {
       if (props.signal.aborted) return;
       let codeCleanup: (() => void) | undefined;
       let resultCleanup: (() => void) | undefined;
-      const dispose = () => { try { codeCleanup?.(); } finally { resultCleanup?.(); } };
+      let recipeCleanup: (() => void) | undefined;
+      const dispose = () => { try { codeCleanup?.(); } finally { try { resultCleanup?.(); } finally { recipeCleanup?.(); } } };
       try {
         codeCleanup = mountAnswered(container, { input: props.input, answer: props.submission, signal: props.signal });
         if (props.processing !== undefined) {
           resultCleanup = mountRecordedTests(container, ctx, props.processing, props);
+          recipeCleanup = mountRecordedRecipe(props.footerContainer ?? container, props.input.payload, props.signal);
         }
         return dispose;
       } catch (error) { dispose(); throw error; }
