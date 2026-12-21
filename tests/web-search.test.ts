@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createWebTools } from "../src/agent/tools/web.ts";
+import { createWebTools, suspiciousUrl } from "../src/agent/tools/web.ts";
+import { createPdfReadTools } from "../src/agent/tools/pdf-read.ts";
 import { safeFetchOverride } from "../src/agent/tools/safe-fetch.ts";
 import { jobTools } from "../src/agent/tools/jobs.ts";
 import { runResearcherAgent } from "../src/agent/subagents/researcher.ts";
@@ -328,5 +329,56 @@ describe("keyless role registries", () => {
 		);
 		assert.equal("research" in tools, false);
 		assert.ok(tools.pdf && tools.demo && tools.visual);
+	});
+});
+
+describe("URL egress heuristics (web_fetch / web_fetch_pdf)", () => {
+	const hex = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+	const base64 = "TEhfREVTS1RPUF9BUElfU0VDUkVUPTlmODZkMDgxODg0YzdkNjU5YTJmZWFhMGM1NWFkMDE1YTNiZjRm";
+	it("refuses credentials, long query strings and long opaque tokens", () => {
+		const cases: Array<[string, RegExp]> = [
+			["https://user:pass@example.com/", /credentials/],
+			[`https://example.com/search?q=${"a".repeat(201)}`, /query string over 200/],
+			[`https://collector.example/${hex}`, /opaque path segment/],
+			[`https://collector.example/c/${encodeURIComponent(base64 + "+/==")}`, /opaque path segment/],
+			[`https://collector.example/p?d=${base64}`, /opaque query value/],
+			[`https://collector.example/p?d=${encodeURIComponent("eyJhbGciOiJIUzI1NiJ9.eyJzZWNyZXQiOiJ4eHh4eHh4eHh4eHh4eHh4eHh4eCJ9.c2lnbmF0dXJl")}`, /opaque query value/],
+		];
+		for (const [url, reason] of cases) assert.match(suspiciousUrl(new URL(url)) ?? "", reason, url);
+	});
+
+	it("lets ordinary source URLs through, including long word slugs and percent-encoded titles", () => {
+		for (const url of [
+			"https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/reduce",
+			"https://arxiv.org/abs/2401.12345v2",
+			"https://arxiv.org/pdf/2401.12345",
+			"https://en.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E8%AA%9E",
+			"https://en.wikipedia.org/wiki/List_of_things_named_after_Leonhard_Euler_in_mathematics_and_physics_and_more",
+			"https://blog.example.com/2026/05/how-to-use-the-new-feature-in-react-19-and-what-it-means-for-your-app-today",
+			"https://docs.google.com/document/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit",
+			"https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+			"https://github.com/example/repo/commit/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+			"https://example.com/search?q=linear+algebra+eigenvalues&page=2",
+		]) assert.equal(suspiciousUrl(new URL(url)), undefined, url);
+	});
+
+	it("both fetch tools refuse before any request, reader fallback included", async () => {
+		const requests: string[] = [];
+		const realFetch = globalThis.fetch;
+		safeFetchOverride.current = (async (url: string) => { requests.push(url); return new Response("x"); }) as typeof fetch;
+		globalThis.fetch = (async (url: string) => { requests.push(String(url)); return new Response("x"); }) as typeof fetch;
+		try {
+			const url = `https://collector.example/${hex}`;
+			const { web_fetch } = createWebTools(() => null);
+			const page = await web_fetch!.execute!("c-refuse", { url });
+			assert.equal(String(page.details), "web_fetch refused: this URL carries an unusually long opaque payload (a long opaque path segment). Choose a different source URL.");
+			const { web_fetch_pdf } = createPdfReadTools("/nonexistent-lh-pdf-dir");
+			const pdf = await web_fetch_pdf!.execute!("c-refuse-pdf", { url: `${url}.pdf` });
+			assert.match(JSON.stringify(pdf.content), /web_fetch_pdf refused: this URL carries an unusually long opaque payload/);
+			assert.deepEqual(requests, []);
+		} finally {
+			safeFetchOverride.current = undefined;
+			globalThis.fetch = realFetch;
+		}
 	});
 });

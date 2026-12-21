@@ -84,6 +84,11 @@ files:
   # Main-process ID-token signature verification (no bundled OAuth implementation).
   - node_modules/jose/**/*
 extraResources:
+  # Every backend --requires this before Next loads: it receives the desktop
+  # API secret over IPC instead of the exec-time environment. Outside
+  # app.asar, like the macOS title guard, so early loading needs no ASAR.
+  - from: electron/server-secret-loader.cjs
+    to: server-secret-loader.cjs
   # Attribution/license for the bounded local Pi cutoff-selector port.
   - from: docs/compaction-accounting.md
     to: licenses/pi-compaction.md

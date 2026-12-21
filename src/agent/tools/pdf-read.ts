@@ -5,6 +5,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
 import { pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../subagents/pdf-ops.ts";
 import { safeFetch } from "./safe-fetch.ts";
+import { refusedUrlMessage, suspiciousUrl } from "./web.ts";
 
 /**
  * PDF reading tools for the RESEARCHER sub-agent (owner design B,
@@ -104,13 +105,16 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 				"Then read it with pdf_extract / pdf_search. Use when web_fetch reports a URL is a PDF.",
 			parameters: pdfFetchInput,
 			execute: serverExecute("web_fetch_pdf", pdfFetchInput, async ({ url }): Promise<PdfFetchSummary | string> => {
+				let refusal: string | undefined;
 				try {
 					const parsed = new URL(url);
 					if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
 						throw new Error("Only http(s) URLs are supported");
+					refusal = suspiciousUrl(parsed);
 				} catch {
 					return `web_fetch_pdf failed: invalid URL "${url}"`;
 				}
+				if (refusal) return refusedUrlMessage("web_fetch_pdf", refusal);
 				try {
 					const resp = await safeFetch(url, {
 						headers: {

@@ -124,6 +124,8 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 		parameters: readInput,
 		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit }, { signal }): Promise<string | ImageFileResult> => {
 			const absolute = resolveSourcePath(rawPath);
+			// FIFOs, sockets and devices can block or stream forever; directories go to ls.
+			if (!(await fs.stat(absolute)).isFile()) throw new Error(`Access denied: ${absolute} is not a regular file.`);
 			const mime = await detectSupportedImageMimeTypeFromFile(absolute);
 			const buffer = await fs.readFile(absolute, { signal });
 			if (mime) {

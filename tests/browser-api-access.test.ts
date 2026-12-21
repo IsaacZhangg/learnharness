@@ -109,11 +109,24 @@ describe("proxy", () => {
 		});
 	});
 
-	it("keeps the desktop path unchanged: the secret decides, not Host or Origin", () => {
+	it("desktop mode checks Host before the secret; Origin is still not consulted", () => {
 		withEnv({ LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: secret, LH_ALLOWED_HOSTS: undefined }, () => {
-			const viaGateway = proxy(new NextRequest("http://mymac.local:4747/api/chats", { method: "POST", headers: { "x-learnharness-desktop": secret } }));
-			assert.equal(viaGateway.headers.get("x-middleware-next"), "1");
+			const window = proxy(new NextRequest("http://127.0.0.1:4747/api/chats", { method: "POST", headers: { "x-learnharness-desktop": secret, origin: "https://elsewhere.example" } }));
+			assert.equal(window.headers.get("x-middleware-next"), "1");
+			const rebound = proxy(new NextRequest("http://rebind.attacker.example:4747/api/chats", { method: "POST", headers: { "x-learnharness-desktop": secret } }));
+			assert.equal(rebound.status, 403, "a foreign Host is refused even with the correct secret");
+			assert.equal(proxy(new NextRequest("http://mymac.local:4747/api/chats", { method: "POST", headers: { "x-learnharness-desktop": secret } })).status, 403);
 			assert.equal(proxy(new NextRequest("http://127.0.0.1:3000/api/chats", { method: "POST" })).status, 403);
+		});
+		withEnv({ LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: secret, LH_ALLOWED_HOSTS: "mymac.local" }, () => {
+			const viaGateway = proxy(new NextRequest("http://mymac.local:4747/api/chats", { method: "POST", headers: { "x-learnharness-desktop": secret } }));
+			assert.equal(viaGateway.headers.get("x-middleware-next"), "1", "LH_ALLOWED_HOSTS still admits a named gateway");
+		});
+	});
+
+	it("desktop mode refuses everything until the secret arrives", () => {
+		withEnv({ LH_DESKTOP_SERVER: "1", LH_DESKTOP_API_SECRET: undefined, LH_ALLOWED_HOSTS: undefined }, () => {
+			assert.equal(proxy(new NextRequest("http://127.0.0.1:4747/api/settings", { headers: { "x-learnharness-desktop": secret } })).status, 403);
 		});
 	});
 });

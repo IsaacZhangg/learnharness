@@ -124,7 +124,7 @@ test("missing or blank research question records an honest failure without invok
 		assert.equal(calls, 0);
 		assert.equal(stores.jobStore.getJob(job.id)!.error, "research question unavailable");
 		assert.equal(stores.jobStore.getJob(job.id)!.status, "error");
-		assert.match(steers[0]!.content, /^Research failed: the research question is unavailable\./);
+		assert.match(steers[0]!.content, /<research_brief [^>]*>\nResearch failed: the research question is unavailable\./);
 		assert.equal(stores.jobStore.getJob(job.id)!.delivery?.status, "pending");
 	}
 });

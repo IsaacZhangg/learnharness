@@ -36,6 +36,32 @@ import TurndownService from "turndown";
 
 // ── web_fetch ────────────────────────────────────────────────────────────────
 
+/** A URL is a channel out as well as in: a page or file can ask the
+ *  researcher to fetch a URL that carries data. Refuse URLs shaped like a
+ *  payload rather than a source: credentials, a very long query string, or a
+ *  long opaque token (a digest or base64 blob) in a path segment or query
+ *  value. Hyphenated word slugs are not opaque. A heuristic, not a guarantee. */
+const MAX_QUERY_CHARS = 200;
+const OPAQUE_TOKEN = /^[A-Za-z0-9+/=_.-]{64,}$/;
+const OPAQUE_RUN = /[A-Za-z0-9+/=]{24,}/;
+
+function decoded(part: string): string {
+	try { return decodeURIComponent(part); } catch { return part; }
+}
+
+export function suspiciousUrl(url: URL): string | undefined {
+	if (url.username || url.password) return "credentials in the URL";
+	if (url.search.length - 1 > MAX_QUERY_CHARS) return `query string over ${MAX_QUERY_CHARS} characters`;
+	const opaque = (part: string) => OPAQUE_TOKEN.test(part) && OPAQUE_RUN.test(part);
+	if (url.pathname.split("/").map(decoded).some(opaque)) return "a long opaque path segment";
+	if ([...url.searchParams.values()].some(opaque)) return "a long opaque query value";
+	return undefined;
+}
+
+export function refusedUrlMessage(tool: string, reason: string): string {
+	return `${tool} refused: this URL carries an unusually long opaque payload (${reason}). Choose a different source URL.`;
+}
+
 const USER_AGENT =
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 const FETCH_TIMEOUT_MS = 30_000;
@@ -167,8 +193,10 @@ export function createWebTools(search: () => SearchProvider | null): Record<stri
 				"Handles HTML pages and plain text; JS-rendered pages fall back to a reader service.",
 			parameters: webFetchInput,
 			execute: serverExecute("web_fetch", webFetchInput, async ({ url }): Promise<string> => {
+				let refusal: string | undefined;
 				try {
 					const parsed = new URL(url);
+					refusal = suspiciousUrl(parsed);
 					// URL.protocol carries a TRAILING COLON ("https:", WHATWG) — the
 					// colon-less comparison born from the py-harness port (urlparse's
 					// scheme has NO colon) rejected every valid URL ever fetched
@@ -178,6 +206,8 @@ export function createWebTools(search: () => SearchProvider | null): Record<stri
 				} catch {
 					return `web_fetch failed: invalid URL "${url}"`;
 				}
+				// Checked before any request, so the reader-service fallback never sees it either.
+				if (refusal) return refusedUrlMessage("web_fetch", refusal);
 				try {
 					return await fetchAndExtract(url);
 				} catch (err) {

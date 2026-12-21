@@ -74,6 +74,7 @@ export const grepTool: AgentTool<typeof grepInput> = {
 			try { stat = await fs.stat(searchPath); }
 			catch { throw new Error(`Path not found: ${searchPath}`); }
 			const isDirectory = stat.isDirectory();
+			if (!isDirectory && !stat.isFile()) throw new Error(`Access denied: ${searchPath} is not a regular file.`);
 			if (!isDirectory) files.push({ filePath: searchPath, searchPath, isDirectory });
 			else {
 				const result = await walkFiles(searchPath, (filePath) => {
