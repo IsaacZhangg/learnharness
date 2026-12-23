@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
-import { code as nativeCode } from "@streamdown/code";
+import { it, type TestContext } from "node:test";
+import { transcriptCode as nativeCode } from "../components/transcript-code.ts";
 import { codeRuntime, uncachedMarkdownCode } from "../components/code-highlighting.ts";
 import { bundledLanguages } from "shiki/langs";
 import { createPluginUiStore } from "../components/plugin-ui-host.tsx";
@@ -10,6 +10,13 @@ function fixture() {
 	const ui = createPluginUiStore().createUi({ signal: activation.signal });
 	const highlight = (text: string, language = "js") => ui.highlightCode({ text, language }, { signal: caller.signal });
 	return { activation, caller, ui, highlight };
+}
+
+/** Plugin calls give up after 40 or 150 ms of real time by design. Tests of
+ * their output stop that clock; the clock tests below control it themselves. */
+function stopClock(t: TestContext) {
+	t.mock.method(performance, "now", () => 0);
+	t.mock.method(Date, "now", () => 0);
 }
 
 it("validates inputs and does not prepare a grammar for aborted, empty, plain, unsupported or oversized requests", async t => {
@@ -37,7 +44,8 @@ it("validates inputs and does not prepare a grammar for aborted, empty, plain, u
 	assert.equal(prepare.mock.callCount(), 0);
 });
 
-it("styles exact UTF-16 slices through emoji, tabs, CRLF, empty lines and a multiline comment", async () => {
+it("styles exact UTF-16 slices through emoji, tabs, CRLF, empty lines and a multiline comment", async t => {
+	stopClock(t);
 	const { highlight } = fixture();
 	const text = '\tconst x = "🎨"; /* first\r\n\tsecond */\r\n\r\nconst y = 42;\r\n';
 	const engine = await codeRuntime.prepare("javascript", false);
@@ -63,6 +71,7 @@ it("styles exact UTF-16 slices through emoji, tabs, CRLF, empty lines and a mult
 });
 
 it("uses exact same-length middle edits in both private paths without the native adapter", async t => {
+	stopClock(t);
 	const native = t.mock.method(nativeCode, "highlight");
 	const { highlight } = fixture();
 	const prefix = "//" + "x".repeat(110) + "\n", suffix = "\n//" + "z".repeat(110);
@@ -82,6 +91,7 @@ it("uses exact same-length middle edits in both private paths without the native
 });
 
 it("discards source-expanded patterns from private ranges and Markdown without changing bundled assets", async t => {
+	stopClock(t);
 	const assets = (await bundledLanguages.shellscript()).default;
 	const original = JSON.stringify(assets);
 	const engine = await codeRuntime.prepare("shellscript", false);
@@ -135,6 +145,21 @@ it("keeps embedded and injected Vue grammar colors and theme palettes in private
 	for (let i = 0; i < 2; i++) assert.deepEqual(engine.privateMarkdownTokens(source, "vue"), { tokens, fg, bg });
 	assert.equal(JSON.stringify(grammarAssets), original);
 });
+
+for (const [name, adapter] of [["transcript", nativeCode], ["private Markdown", uncachedMarkdownCode]] as const) {
+	it(`${name} code keeps its colors to the end of the line however long a first use takes`, async t => {
+		// Every look at the clock is a second later, past Shiki's default 500 ms per line.
+		let now = 0;
+		t.mock.method(Date, "now", () => now += 1_000);
+		const { tokens } = await new Promise<NonNullable<ReturnType<typeof nativeCode.highlight>>>(resolve => {
+			adapter.highlight({ code: "int answer = 42; // done", language: "cpp", themes: adapter.getThemes() }, resolve);
+		});
+		assert.deepEqual(tokens[0]!.map(({ content, htmlStyle }) => [content, htmlStyle?.color, htmlStyle?.["--shiki-dark"]]), [
+			["int", "#D73A49", "#F97583"], [" answer ", "#24292E", "#E1E4E8"], ["=", "#D73A49", "#F97583"], [" ", "#24292E", "#E1E4E8"],
+			["42", "#005CC5", "#79B8FF"], [";", "#24292E", "#E1E4E8"], [" // done", "#6A737D", "#6A737D"],
+		]);
+	});
+}
 
 it("caller and activation abort settlement is prompt and does not cancel a shared grammar load", { timeout: 1_500 }, async t => {
 	const engine = await codeRuntime.prepare("javascript", false);

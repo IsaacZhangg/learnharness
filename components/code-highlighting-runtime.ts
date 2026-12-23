@@ -3,6 +3,7 @@ import { createHighlighterCoreSync, normalizeTheme, type LanguageRegistration } 
 import { bundledLanguages, type BundledLanguage } from "shiki/langs";
 import { bundledThemes, type BundledTheme } from "shiki/themes";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { lineTimeLimit } from "./code-highlighting";
 import type { PluginCodeHighlightRange, PluginHighlightCodeResult } from "@/src/core";
 
 export async function createCodeRuntime(themes: { light: BundledTheme; dark: BundledTheme }) {
@@ -102,7 +103,7 @@ export async function createCodeRuntime(themes: { light: BundledTheme; dark: Bun
 		privateMarkdownTokens(text: string, language: BundledLanguage | "text") {
 			if (language !== "text") privateSeen.add(language);
 			return privately(language, privateHighlighter => {
-				const { tokens, fg, bg } = privateHighlighter.codeToTokens(text, { lang: language, themes });
+				const { tokens, fg, bg } = privateHighlighter.codeToTokens(text, { lang: language, themes, tokenizeTimeLimit: lineTimeLimit(text) });
 				// Do not hand React the array associated with Shiki's WeakMap of
 				// continuation grammar states. Only these display tokens are needed.
 				return { tokens: [...tokens], fg, bg };
