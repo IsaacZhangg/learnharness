@@ -12,6 +12,8 @@ for (const { id, aliases: names } of bundledLanguagesInfo) {
 	aliases.set(id, grammar);
 	for (const name of names ?? []) aliases.set(name, grammar);
 }
+/** Bundled grammar for a fence's language name, else plain text. */
+export const codeLanguage = (name: string) => aliases.get(name.trim().toLowerCase()) ?? "text";
 const plainLanguages = new Set(["", "plain", "text", "plaintext", "txt"]);
 type Language = BundledLanguage | "text";
 type Runtime = Awaited<ReturnType<typeof import("./code-highlighting-runtime").createCodeRuntime>>;
@@ -64,6 +66,13 @@ export const codeRuntime = {
 };
 
 const MAX_SOURCE = 24_000, MAX_LINES = 400, MAX_LINE = 2_000, MAX_TOKENS = 4_000;
+/** By default Shiki stops a line after 500 ms and gives the rest of it the last
+ * token's color, without reporting it. Compiling a grammar's patterns on first
+ * use counts toward that, so even a short line can be cut off. Remove the limit
+ * unless a line is so long that tokenizing it could block the page: that time
+ * grows with the square of the line's length. */
+export const lineTimeLimit = (text: string) => text.split("\n").some(line => line.length > MAX_LINE) ? 500 : 0;
+
 function exceedsSourceBudget(text: string) {
 	if (text.length > MAX_SOURCE) return true;
 	let lineStart = 0, lines = 1;
@@ -173,7 +182,7 @@ export const uncachedMarkdownCode: CodeHighlighterPlugin = {
 	getSupportedLanguages: () => [...languages],
 	supportsLanguage: language => aliases.has(language.trim().toLowerCase()),
 	highlight({ code: text, language }, callback) {
-		const grammar = aliases.get(language.trim().toLowerCase()) ?? "text";
+		const grammar = codeLanguage(language);
 		const plain = () => ({ tokens: text.split("\n").map(content => [{ content }]) });
 		void codeRuntime.prepare(grammar, false)
 			.then(engine => engine ? engine.privateMarkdownTokens(text, grammar) : plain())
