@@ -5,7 +5,7 @@ import { it } from "node:test";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { code as nativeCode } from "@streamdown/code";
+import { transcriptCode as nativeCode } from "../components/transcript-code.ts";
 import { uncachedMarkdownCode } from "../components/code-highlighting.ts";
 import type { PluginUi } from "../src/core/plugin-ui.ts";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
@@ -207,7 +207,7 @@ it("passive document code stays independent of asynchronous session highlighting
 	const calls: string[] = [];
 	t.mock.method(nativeCode, "highlight", ({ code }: Parameters<typeof nativeCode.highlight>[0], callback?: Parameters<typeof nativeCode.highlight>[1]) => {
 		calls.push(code);
-		queueMicrotask(() => callback?.({ tokens: [[{ content: code, offset: 0, color: "#aabbcc" }]], fg: "#eeeeee", bg: "#111111", themeName: "fixture" }));
+		queueMicrotask(() => callback?.({ tokens: [[{ content: code, offset: 0, color: "#aabbcc" }]], fg: "#eeeeee", bg: "#111111" }));
 		return null;
 	});
 	t.mock.method(uncachedMarkdownCode, "highlight", () => assert.fail("native and passive Markdown must not use the private adapter"));
@@ -251,7 +251,7 @@ it("HostMarkdown uses only the private adapter and never paints callbacks from r
 	} finally { await f.close(); }
 });
 
-it("ctx.ui colors the same source as native code fences in both themes without taking over its DOM", async () => {
+it("ctx.ui colors the same source as native code fences in both themes without taking over its DOM", async t => {
 	const text = "const answer = 42; // 🎨";
 	let ui!: PluginUi, activation!: AbortSignal;
 	const f = await fixture({ activate(ctx) { ui = ctx.ui; activation = ctx.signal; } });
@@ -266,7 +266,11 @@ it("ctx.ui colors the same source as native code fences in both themes without t
 		await f.render(<><section id="native"><MessageResponse mode="static">{`\`\`\`js\n${text}\n\`\`\``}</MessageResponse></section><div id="editor" contentEditable suppressContentEditableWarning>{text}</div></>);
 		const editor = document.querySelector("#editor")!;
 		const original = editor.firstChild;
+		// Plugin calls give up after 40 ms of real time by design; the clock
+		// tests in plugin-highlight-code.test.ts cover that. Not under test here.
+		const clocks = [t.mock.method(performance, "now", () => 0), t.mock.method(Date, "now", () => 0)];
 		const result = await ui.highlightCode({ text, language: " JS " }, { signal: activation });
+		for (const clock of clocks) clock.mock.restore();
 		assert.equal(result.status, "highlighted");
 		const spans = [...document.querySelectorAll<HTMLElement>("#native pre code span span")];
 		assert.deepEqual(spans.map(span => ({ content: span.textContent, light: span.style.getPropertyValue("--sdm-c"), dark: span.style.getPropertyValue("--shiki-dark") })),
